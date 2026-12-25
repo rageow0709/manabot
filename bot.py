@@ -24,8 +24,9 @@ MODELS = {
     "gemini-2.5-flash-lite": 12,
 }
 BACKUP_PROVIDERS = [
-    ("GITHUB_TOKEN", "https://models." + "github.ai/inference/chat/completions", "openai/gpt-4.1-mini"),
-    ("GROQ_API_KEY", "https://api." + "groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
+    ("GITHUB_TOKEN", "https://models." + "github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
+    ("GITHUB_TOKEN", "https://models." + "github.ai/inference/chat/completions", "meta/Llama-3.3-70B-Instruct"),
+    ("GROQ_API_KEY", "https://api." + "https://groq.com", "openai/gpt-oss-120b"),
     ("OPENROUTER_API_KEY", "https://openrouter." + "ai/api/v1/chat/completions", "openrouter/free"),
 ]
 
@@ -148,7 +149,7 @@ class LLM:
         for attempt in range(3):
             self._wait(model)
             try:
-                cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=1024)
+                cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=4096)
                 if "gemini" in model:
                     cfg.thinking_config = types.ThinkingConfig(thinking_level="minimal")
                     cfg.response_mime_type = "application/json"
