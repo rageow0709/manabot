@@ -2,9 +2,7 @@ name: Run Manifold Bot
 
 on:
   schedule:
-    # Runs every 30 minutes (cron syntax)
     - cron: '*/30 * * * *'
-  # Lets you click a "Run workflow" button manually to test
   workflow_dispatch:
 
 jobs:
@@ -25,5 +23,5 @@ jobs:
       - name: Run bot script
         env:
           MANIFOLD_API_KEY: ${{ secrets.MANIFOLD_API_KEY }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python bot.py
