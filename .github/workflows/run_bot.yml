@@ -1,43 +1,39 @@
 name: Run Manifold Bot
-
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '*/17 * * * *'  
   workflow_dispatch:
-
 permissions:
   contents: write
-  models: read
-
+concurrency:
+  group: manifold-bot
+  cancel-in-progress: false
 jobs:
   trade:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Check out code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Run bot script
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Weekly calibration
+        env:
+          MANIFOLD_API_KEY: ${{ secrets.MANIFOLD_API_KEY }}
+        run: timeout 420 python bot.py --calibrate || echo "calibration failed"
+      - name: Run bot
         env:
           MANIFOLD_API_KEY: ${{ secrets.MANIFOLD_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python bot.py --live
-
-      - name: Save state and logs
+        run: python bot.py --live          # add --live only after the paper test
+      - name: Save state
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@https://github.com"
-          touch state.json predictions.jsonl
-          git add state.json predictions.jsonl
-          git diff --staged --quiet || git commit -m "Update bot state and logs"
-          git push
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in state.json predictions.jsonl cache.json calib.json; do [ -f $f ] && git add $f; done
+          git diff --staged --quiet || (git commit -m "Update bot state" && git pull --rebase && git push)
