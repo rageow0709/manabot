@@ -41,8 +41,7 @@ jobs:
       - name: Save state and logs
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@https://github.com"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           touch state.json predictions.jsonl cache.json calib.json
           git add state.json predictions.jsonl cache.json calib.json
-          git diff --staged --quiet || git commit -m "Update bot state and cache"
-          git push
+          git diff --staged --quiet || (git commit -m "Update bot state and cache" && git pull --rebase && git push)
