@@ -35,12 +35,12 @@ BACKUPS = [
     ("OPENROUTER_API_KEY", "https://openrouter." + "ai/api/v1/chat/completions", "openrouter/free"),
 ]
 
-MAX_LLM_MARKETS = 15
-MIN_EDGE, MIN_FILL_EDGE, LIMIT_MARGIN = 0.05, 0.03, 0.02
-W_LLM, W_EXTERNAL, MAX_GAP = 0.4, 0.85, 0.30
-CACHE_HOURS, REPRICE = 12, 0.05
-KELLY, MAX_BET, MIN_BET, MAX_RUN_FRACTION = 0.25, 50, 1, 0.35
-ORDER_TTL_MS = 6 * 3600 * 1000
+MAX_LLM_MARKETS = 12
+MIN_EDGE, MIN_FILL_EDGE, LIMIT_MARGIN = 0.035, 0.015, 0.01
+W_LLM, W_EXTERNAL, MAX_GAP = 0.60, 0.85, 0.40
+CACHE_HOURS, REPRICE = 2, 0.02
+KELLY, MAX_BET, MIN_BET, MAX_RUN_FRACTION = 0.25, 45, 2, 0.30
+ORDER_TTL_MS = 4 * 3600 * 1000
 
 JUNK = re.compile(r"coin ?flip|\bdice\b|random|lottery|\bdaily\b|this (market|question)|self.resolv|"
                   r"\bN/A\b|whale|stock(ed)? market game|\bwill (i|my|we)\b|\b(i|my)\b.*\?|"
