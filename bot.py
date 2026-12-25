@@ -24,9 +24,9 @@ MODELS = {
     "gemini-2.5-flash-lite": 12,
 }
 BACKUP_PROVIDERS = [
-    ("GITHUB_TOKEN", "https://github.ai" + "/inference/chat/completions", "openai/gpt-4.1-mini"),
-    ("GROQ_API_KEY", "https://groq.com" + "/openai/v1/chat/completions", "openai/gpt-oss-120b"),
-    ("OPENROUTER_API_KEY", "https://openrouter.ai" + "/api/v1/chat/completions", "openrouter/free"),
+    ("GITHUB_TOKEN", "https://models." + "github.ai/inference/chat/completions", "openai/gpt-4.1-mini"),
+    ("GROQ_API_KEY", "https://api." + "groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
+    ("OPENROUTER_API_KEY", "https://openrouter." + "ai/api/v1/chat/completions", "openrouter/free"),
 ]
 
 MAX_EVAL = 20                  # markets sent to the LLM per run
@@ -148,17 +148,17 @@ class LLM:
         for attempt in range(3):
             self._wait(model)
             try:
-                cfg = types.GenerateContentConfig(
-                    temperature=0.2, max_output_tokens=2048,
-                    response_mime_type="application/json",
-                    response_json_schema=self.SCHEMA)
+                cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=1024)
                 if "gemini" in model:
                     cfg.thinking_config = types.ThinkingConfig(thinking_level="minimal")
+                    cfg.response_mime_type = "application/json"
+                    cfg.response_json_schema = self.SCHEMA
                 r = self.client.models.generate_content(
-                    model=model, contents=prompt, config=cfg)
+                    model=model,
+                    contents=prompt + ('\nRespond ONLY with valid JSON: {"probability": 0.5, "evidence": "none|weak|strong", "reason": "concise sentence"}' if "gemma" in model else ""),
+                    config=cfg)
                 if not r.text:
-                    why = r.candidates[0].finish_reason if r.candidates else "no candidates"
-                    raise ValueError(f"empty reply ({why})")
+                    raise ValueError("empty reply")
                 d = json.loads(re.search(r"\{.*\}", r.text, re.S).group(0))
                 d["probability"] = min(0.99, max(0.01, float(d["probability"])))
                 return d
@@ -183,7 +183,9 @@ class LLM:
                     timeout=30,
                 )
                 r.raise_for_status()
-                raw = r.json()["choices"][0]["message"]["content"]
+                raw = r.json()["choices"][0]["message"].get("content")
+                if not raw:
+                    continue
                 d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
                 d["probability"] = min(0.99, max(0.01, float(d["probability"])))
                 return d
