@@ -547,10 +547,16 @@ def main():
     except Exception as e:
         print(f"arbitrage scan failed: {e}")
 
-    good = [m for m in pool if m["id"] not in skip and 6 <= (m["closeTime"] - now) / 3.6e6 <= 504
-            and m.get("totalLiquidity", 0) >= 100 and m.get("uniqueBettorCount", 0) >= 5
+    def is_fresh(m):
+        old = cache["fc"].get(m["id"])
+        return not old or (time.time() - old["t"] >= CACHE_HOURS * 3600) or (abs(m["probability"] - old["mkt"]) >= REPRICE)
+
+    good = [m for m in pool if m["id"] not in skip and is_fresh(m)
+            and 6 <= (m["closeTime"] - now) / 3.6e6 <= 504
+            and m.get("totalLiquidity", 0) >= 50 and m.get("uniqueBettorCount", 0) >= 3
             and 0.07 <= m.get("probability", 0) <= 0.93 and not JUNK.search(m["question"])]
-    good.sort(key=lambda m: m.get("volume24Hours", 0) / max((m["closeTime"] - now) / 8.64e7, 0.5),
+    good.sort(key=lambda m: (2 if (now - m.get("createdTime", 0)) < 48 * 3.6e6 else 1)
+              * (m.get("volume24Hours", 0) + 10) / max((m["closeTime"] - now) / 8.64e7, 0.5),
               reverse=True)
 
     signals = endgame([m for m in pool if m["id"] not in skip], now)
