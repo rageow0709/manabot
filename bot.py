@@ -34,7 +34,7 @@ MAX_LLM_MARKETS = 15
 MIN_EDGE, MIN_FILL_EDGE, LIMIT_MARGIN = 0.05, 0.03, 0.02
 W_LLM, W_EXTERNAL, MAX_GAP = 0.4, 0.85, 0.30
 CACHE_HOURS, REPRICE = 12, 0.05
-KELLY, MAX_BET, MIN_BET, MAX_RUN_FRACTION = 0.25, 25, 1, 0.25
+KELLY, MAX_BET, MIN_BET, MAX_RUN_FRACTION = 0.25, 50, 1, 0.35
 ORDER_TTL_MS = 6 * 3600 * 1000
 
 JUNK = re.compile(r"coin ?flip|\bdice\b|random|lottery|\bdaily\b|this (market|question)|self.resolv|"
