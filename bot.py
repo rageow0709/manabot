@@ -321,7 +321,7 @@ def forecast(m):
         if d is None:
             return None  # fail closed and retry later
         pm = d["probability"]
-        agree = screen is None or (screen - p) * (pm - p) > 0
+        agree = screen is None or abs(screen - p) < 0.03 or (screen - p) * (pm - p) > 0
         if d["evidence"] != "none" and agree and abs(pm - p) <= MAX_GAP:
             combined = pm if screen is None else (pm + screen) / 2
             result = signal(m, blend(combined, p, W_LLM), "llm", d["reason"])
