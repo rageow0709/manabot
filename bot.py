@@ -370,6 +370,7 @@ def endgame(pool, now):
 
 def arbitrage(pool, balance, live, skip):
     """Near-duplicate Manifold markets: YES on the cheap one, NO on the dear one."""
+    skip = set(skip)
     ms = [m for m in pool if m["id"] not in skip and m.get("totalLiquidity", 0) >= 100
           and m.get("uniqueBettorCount", 0) >= 5 and not JUNK.search(m["question"])]
     ms.sort(key=lambda m: m["id"])
