@@ -27,8 +27,13 @@ LIMITS = {"gemini-decision-2": (10, 2000), "gemini-decision-1": (10, 2000),
           "gemma-4-31b-it": (14, 1400), "gemma-4-26b-a4b-it": (14, 1400)}
 DECIDERS = ["gemini-decision-2", "gemini-decision-1"]
 LLMS = [m for m in LIMITS if m not in DECIDERS]
-BACKUPS = [("GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
-           ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/chat/completions", "openrouter/free")]
+BACKUPS = [
+    ("GITHUB_TOKEN", "https://models." + "github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
+    ("GITHUB_TOKEN", "https://models." + "github.ai/inference/chat/completions", "meta/Llama-3.3-70B-Instruct"),
+    ("GROQ_API_KEY", "https://api." + "https://groq.com", "openai/gpt-oss-120b"),
+    ("GROQ_API_KEY", "https://api." + "https://groq.com", "qwen/qwen3.8-27b"),
+    ("OPENROUTER_API_KEY", "https://openrouter." + "ai/api/v1/chat/completions", "openrouter/free"),
+]
 
 MAX_LLM_MARKETS = 15
 MIN_EDGE, MIN_FILL_EDGE, LIMIT_MARGIN = 0.05, 0.03, 0.02
@@ -141,14 +146,19 @@ def llm(prompt):
         except Exception as e:
             print(f"  {model}: {str(e)[:100]}")
     for key, url, model in BACKUPS:
-        if not os.environ.get(key):
+        if not os.environ.get(key) or model in dead:
             continue
         try:
             r = http.post(url, timeout=45, headers={"Authorization": f"Bearer {os.environ[key]}"},
                           json={"model": model, "temperature": 0.2, "max_tokens": 1500,
                                 "messages": [{"role": "user", "content": prompt}]})
+            if r.status_code in (400, 403, 404, 429):
+                dead.add(model)
             r.raise_for_status()
-            return parse(r.json()["choices"][0]["message"]["content"])
+            raw = r.json()["choices"][0]["message"].get("content")
+            if not raw:
+                continue
+            return parse(raw)
         except Exception as e:
             print(f"  backup {model}: {str(e)[:100]}")
     return None
@@ -374,20 +384,18 @@ def arbitrage(pool, balance, live, skip):
     ms = [m for m in pool if m["id"] not in skip and m.get("totalLiquidity", 0) >= 100
           and m.get("uniqueBettorCount", 0) >= 5 and not JUNK.search(m["question"])]
     ms.sort(key=lambda m: m["id"])
-    position = {m["id"]: i for i, m in enumerate(ms)}
     words_by_id = {m["id"]: words(m["question"]) for m in ms}
     postings = {}
-    for m in ms:
+    for idx, m in enumerate(ms):
         for word in words_by_id[m["id"]]:
-            postings.setdefault(word, []).append(m)
+            postings.setdefault(word, []).append(idx)
     candidates = []
     seen_pairs = set()
     for i, a in enumerate(ms):
         nearby = set()
         for word in words_by_id[a["id"]]:
             nearby.update(postings.get(word, ()))
-        for b in sorted(nearby, key=lambda m: position[m["id"]]):
-            j = position[b["id"]]
+        for j in sorted(nearby):
             if j > i and (i, j) not in seen_pairs:
                 seen_pairs.add((i, j))
                 candidates.append((i, j))
