@@ -7,6 +7,7 @@ Needs: pip install requests ddgs
 Kalshi and Polymarket are READ-ONLY price signals.
 """
 import datetime as dt, hashlib, json, math, os, re, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -75,6 +76,9 @@ today = str(dt.datetime.now(ZoneInfo("America/Los_Angeles")).date())  # Google r
 if cache.get("day") != today:
     cache.update(day=today, used={})
 cache.setdefault("fc", {})
+cache.setdefault("search", {})
+cache.setdefault("describe", {})
+cache.setdefault("poly", {})
 next_slot, dead = {}, set()
 
 
@@ -89,8 +93,8 @@ def reserve(model):
 
 
 def google(model, url, body):
-    r = requests.post(url, json=body, timeout=60,
-                      headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+    r = http.post(url, json=body, timeout=60,
+                  headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
     if r.status_code in (400, 403, 404, 429):
         dead.add(model)  # stop wasting calls this run
     r.raise_for_status()
@@ -103,7 +107,8 @@ def decide(text, question):
         if not reserve(model):
             continue
         try:
-            d = google(model, f"{GEM}/decisions", {"model": model, "input": text,
+            d = google(model, f"{GEM}/decisions", {"model": model,
+                       "input": [{"type": "text", "text": text}],
                        "questions": {"q": {"type": "noul", "instructions": question}}})
             return float(d["answers"]["q"]["noul"])
         except Exception as e:
@@ -139,9 +144,9 @@ def llm(prompt):
         if not os.environ.get(key):
             continue
         try:
-            r = requests.post(url, timeout=45, headers={"Authorization": f"Bearer {os.environ[key]}"},
-                              json={"model": model, "temperature": 0.2, "max_tokens": 1500,
-                                    "messages": [{"role": "user", "content": prompt}]})
+            r = http.post(url, timeout=45, headers={"Authorization": f"Bearer {os.environ[key]}"},
+                          json={"model": model, "temperature": 0.2, "max_tokens": 1500,
+                                "messages": [{"role": "user", "content": prompt}]})
             r.raise_for_status()
             return parse(r.json()["choices"][0]["message"]["content"])
         except Exception as e:
@@ -179,7 +184,12 @@ def same_event(a, b):
 
 
 def describe(m):
-    full = api("GET", f"/market/{m['id']}")
+    cached = cache["describe"].get(m["id"])
+    if cached and time.time() - cached["t"] < CACHE_HOURS * 3600:
+        full = cached["data"]
+    else:
+        full = api("GET", f"/market/{m['id']}")
+        cache["describe"][m["id"]] = {"t": time.time(), "data": full}
     end = dt.datetime.fromtimestamp(m["closeTime"] / 1000, dt.timezone.utc).date()
     return f"{m['question']} | closes {end} | {full.get('textDescription', '')[:900]}"
 
@@ -208,24 +218,35 @@ def kalshi_markets():
 
 
 def poly_markets(question):
+    key = hashlib.sha1(question.encode()).hexdigest()
+    cached = cache["poly"].get(key)
+    if cached and time.time() - cached["t"] < CACHE_HOURS * 3600:
+        return cached["data"]
     out = []
+    success = False
     try:
         d = get(f"{POLY}/public-search", q=question[:100], limit_per_type=5)
         for ev in d.get("events") or []:
             for k in ev.get("markets") or []:
                 bid, ask = float(k.get("bestBid") or 0), float(k.get("bestAsk") or 1)
-                if (not k.get("closed") and json.loads(k.get("outcomes") or "[]") == ["Yes", "No"]
+                raw_outcomes = k.get("outcomes") or []
+                outcomes = json.loads(raw_outcomes) if isinstance(raw_outcomes, str) else raw_outcomes
+                if (not k.get("closed") and outcomes == ["Yes", "No"]
                         and ask - bid <= 0.06 and float(k.get("volumeNum") or 0) >= 5000):
                     out.append((k["question"], (bid + ask) / 2, f"{k['question']} | closes "
                                 f"{k.get('endDate', '')[:10]} | {k.get('description', '')[:700]}"))
+        success = True
     except Exception as e:
         print(f"Polymarket unavailable: {str(e)[:100]}")
+    if success:
+        cache["poly"][key] = {"t": time.time(), "data": out}
     return out
 
 
-def external_signal(m, kalshi):
+def external_signal(m, kalshi, poly=None):
     p, q = m["probability"], m["question"]
-    matches = sorted(((similar(q, t), price, info) for t, price, info in kalshi + poly_markets(q)),
+    poly_markets_for_question = poly_markets(q) if poly is None else poly
+    matches = sorted(((similar(q, t), price, info) for t, price, info in kalshi + poly_markets_for_question),
                      reverse=True)
     if not matches or matches[0][0] < 0.45:
         return None
@@ -250,7 +271,12 @@ def signal(m, fair, strategy, reason):
 
 
 def search(question):
+    key = hashlib.sha1(question.encode()).hexdigest()
+    cached = cache["search"].get(key)
+    if cached and time.time() - cached["t"] < CACHE_HOURS * 3600:
+        return cached["text"]
     out = []
+    success = False
     try:
         with DDGS(timeout=8) as d:
             q = re.sub(r"[^\w\s'-]", " ", question)
@@ -258,9 +284,13 @@ def search(question):
                 out.append(f"{n.get('date', '')[:10]} {n.get('title', '')}: {n.get('body', '')[:220]}")
             if len(out) < 2:
                 out += [f"{w.get('title', '')}: {w.get('body', '')[:220]}" for w in d.text(q, max_results=3) or []]
+        success = True
     except Exception as e:
         print(f"  search failed: {str(e)[:80]}")
-    return "\n".join(out)[:1500]
+    text = "\n".join(out)[:1500]
+    if success:
+        cache["search"][key] = {"t": time.time(), "text": text}
+    return text
 
 
 def forecast(m):
@@ -310,7 +340,6 @@ def calibrate(hours=3, lo=0.90, hi=0.97, scan=1000):
             continue
         bets = get(f"{MF}/bets", contractId=m["id"], limit=1,
                    beforeTime=int(m["closeTime"] - hours * 3.6e6))
-        time.sleep(0.15)
         if not bets:
             continue
         p = bets[0]["probAfter"]
@@ -343,38 +372,58 @@ def arbitrage(pool, balance, live, skip):
     """Near-duplicate Manifold markets: YES on the cheap one, NO on the dear one."""
     ms = [m for m in pool if m["id"] not in skip and m.get("totalLiquidity", 0) >= 100
           and m.get("uniqueBettorCount", 0) >= 5 and not JUNK.search(m["question"])]
-    found = 0
+    ms.sort(key=lambda m: m["id"])
+    position = {m["id"]: i for i, m in enumerate(ms)}
+    words_by_id = {m["id"]: words(m["question"]) for m in ms}
+    postings = {}
+    for m in ms:
+        for word in words_by_id[m["id"]]:
+            postings.setdefault(word, []).append(m)
+    candidates = []
+    seen_pairs = set()
     for i, a in enumerate(ms):
-        for b in ms[i + 1:]:
-            lo, hi = sorted((a, b), key=lambda m: m["probability"])
-            gap = hi["probability"] - lo["probability"]
-            if (found >= 3 or gap < 0.08 or {lo["id"], hi["id"]} & skip
-                    or abs(a["closeTime"] - b["closeTime"]) > 3 * 8.64e7
-                    or similar(a["question"], b["question"]) < 0.7
-                    or not same_event(describe(a), describe(b))):
+        nearby = set()
+        for word in words_by_id[a["id"]]:
+            nearby.update(postings.get(word, ()))
+        for b in sorted(nearby, key=lambda m: position[m["id"]]):
+            j = position[b["id"]]
+            if j > i and (i, j) not in seen_pairs:
+                seen_pairs.add((i, j))
+                candidates.append((i, j))
+    found = 0
+    for i, j in candidates:
+        a, b = ms[i], ms[j]
+        lo, hi = sorted((a, b), key=lambda m: m["probability"])
+        gap = hi["probability"] - lo["probability"]
+        if (found >= 3 or gap < 0.08 or {lo["id"], hi["id"]} & skip
+                or abs(a["closeTime"] - b["closeTime"]) > 3 * 8.64e7
+                or similar(a["question"], b["question"]) < 0.7
+                or not same_event(describe(a), describe(b))):
+            continue
+        pa, pb = lo["probability"], hi["probability"]
+        shares = min(MAX_BET / max(pa, 1 - pb), balance * 0.05 / (pa + 1 - pb))
+        legs = [{"contractId": lo["id"], "outcome": "YES", "amount": int(shares * pa),
+                 "limitProb": round(pa + 0.01, 2), "expiresMillisAfter": 60000},
+                {"contractId": hi["id"], "outcome": "NO", "amount": int(shares * (1 - pb)),
+                 "limitProb": round(pb - 0.01, 2), "expiresMillisAfter": 60000}]
+        if min(leg["amount"] for leg in legs) < MIN_BET:
+            continue
+        try:
+            sims = [api("POST", "/bet", json=leg | {"dryRun": True}) for leg in legs]
+            if any(s.get("amount", 0) < 0.95 * leg["amount"] for s, leg in zip(sims, legs)):
                 continue
-            pa, pb = lo["probability"], hi["probability"]
-            shares = min(MAX_BET / max(pa, 1 - pb), balance * 0.05 / (pa + 1 - pb))
-            legs = [{"contractId": lo["id"], "outcome": "YES", "amount": int(shares * pa),
-                     "limitProb": round(pa + 0.01, 2), "expiresMillisAfter": 60000},
-                    {"contractId": hi["id"], "outcome": "NO", "amount": int(shares * (1 - pb)),
-                     "limitProb": round(pb - 0.01, 2), "expiresMillisAfter": 60000}]
-            if min(leg["amount"] for leg in legs) < MIN_BET:
+            if any(s.get("shares", 0) <= 0 for s in sims):
                 continue
-            try:
-                sims = [api("POST", "/bet", json=leg | {"dryRun": True}) for leg in legs]
-                if any(s.get("amount", 0) < 0.95 * leg["amount"] for s, leg in zip(sims, legs)):
-                    continue  # both legs must fill, or we hold one-sided risk
-                if sum(s["amount"] / s["shares"] for s in sims) > 0.96:
-                    continue
-                print(f"ARB {gap:.0%}: {lo['question']} <> {hi['question']}")
-                if live:
-                    for leg in legs:
-                        api("POST", "/bet", json=leg)
-                skip |= {lo["id"], hi["id"]}
-                found += 1
-            except Exception as e:
-                print(f"  arb failed, CHECK for a one-legged position: {e}")
+            if sum(s["amount"] / s["shares"] for s in sims) > 0.96:
+                continue
+            print(f"ARB {gap:.0%}: {lo['question']} <> {hi['question']}")
+            if live:
+                for leg in legs:
+                    api("POST", "/bet", json=leg)
+            skip |= {lo["id"], hi["id"]}
+            found += 1
+        except Exception as e:
+            print(f"  arb failed, CHECK for a one-legged position: {e}")
 
 
 # ---------- sizing, execution ----------
@@ -405,7 +454,8 @@ def place(p):
             "limitProb": p["limit"], "expiresMillisAfter": ORDER_TTL_MS}
     sim = api("POST", "/bet", json=body | {"dryRun": True})
     needed = 0.01 if p["strategy"] == "endgame" else MIN_FILL_EDGE
-    if sim.get("shares", 0) > 0 and p["win"] - sim["amount"] / sim["shares"] < needed:
+    if (sim.get("shares", 0) > 0 and sim.get("amount", 0) > 0
+            and p["win"] - sim["amount"] / sim["shares"] < needed):
         return False
     api("POST", "/bet", json=body)
     return True
@@ -439,12 +489,22 @@ def traded_ids(user_id):
 
 def score():
     rows = {}
-    for line in LOG.read_text().splitlines():
-        r = json.loads(line)
-        rows.setdefault((r.get("strategy", "llm"), r["id"]), r)
+    with LOG.open() as f:
+        for line in f:
+            r = json.loads(line)
+            rows.setdefault((r.get("strategy", "llm"), r["id"]), r)
     totals = {}
-    for (strategy, cid), r in rows.items():
-        res = get(f"{MF}/market/{cid}").get("resolution")
+    def resolution(item):
+        (strategy, cid), r = item
+        try:
+            res = get(f"{MF}/market/{cid}").get("resolution")
+        except Exception:
+            return strategy, cid, r, None
+        return strategy, cid, r, res
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        resolutions = list(executor.map(resolution, rows.items()))
+    for strategy, cid, r, res in resolutions:
         if res in ("YES", "NO"):
             t = totals.setdefault(strategy, [0, 0, 0])
             t[0] += 1
@@ -486,11 +546,22 @@ def main():
 
     signals = endgame([m for m in pool if m["id"] not in skip], now)
     kalshi, asked = kalshi_markets(), 0
+    poly_by_question = {}
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = {executor.submit(poly_markets, m["question"]): m["question"]
+                   for m in good[:60]}
+        for future in futures:
+            question = futures[future]
+            try:
+                poly_by_question[question] = future.result()
+            except Exception as e:
+                print(f"  Polymarket search failed: {str(e)[:80]}")
+                poly_by_question[question] = []
     for m in good[:60]:
         if time.time() - start > 8 * 60:
             break  # stay under the Actions timeout
         try:
-            s = external_signal(m, kalshi)
+            s = external_signal(m, kalshi, poly_by_question[m["question"]])
             if not s and asked < MAX_LLM_MARKETS:
                 before = sum(cache["used"].values())
                 s = forecast(m)
@@ -525,7 +596,12 @@ def main():
         except Exception as e:
             print(f"    order failed: {e}")
 
+    if live:
+        STATE.write_text(json.dumps(state))
     cache["fc"] = {k: v for k, v in cache["fc"].items() if time.time() - v["t"] < 7 * 86400}
+    for name in ("search", "describe", "poly"):
+        cache[name] = {k: v for k, v in cache[name].items()
+                   if time.time() - v["t"] < 7 * 86400}
     print(f"Done: {len(signals)} signals. Model calls today: {cache['used']}")
 
 
