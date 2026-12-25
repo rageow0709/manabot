@@ -13,7 +13,11 @@ MANIFOLD_API_BASE = "https://api." + "manifold.markets/v0"
 MANIFOLD_API_KEY = os.environ.get("MANIFOLD_API_KEY")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-GEMMA_MODEL = "gemma-4-31b-it"
+MODEL_FALLBACKS = [
+    "gemma-4-31b-it",
+    "gemini-2.5-flash-lite",
+    "gemma-3-27b-it",
+]
 MAX_MARKETS_TO_EVALUATE = 3     # Max markets evaluated per run
 MIN_LIQUIDITY = 150             # Ignore illiquid markets
 MIN_DAYS_TO_CLOSE = 1           # Ignore markets closing immediately
@@ -123,7 +127,7 @@ def fetch_live_context(question):
 
 
 def estimate_probability_with_gemma(client, market, live_context):
-    """Stage 3: Ask Gemma 4 31B for a calibrated probability estimate in JSON."""
+    """Stage 3: Ask Gemma/Gemini for a calibrated probability with automatic fallback."""
     question = market.get("question", "")
     description = market.get("textDescription", "")[:1200]
     p_market = round(market.get("probability", 0.5), 3)
@@ -144,25 +148,31 @@ Live Web & News Context:
 Respond ONLY with valid JSON in this exact format (no markdown, no extra text):
 {{"probability": 0.65, "reason": "One concise sentence explaining your estimate."}}"""
 
-    response = client.models.generate_content(
-        model=GEMMA_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.2,
-            max_output_tokens=200,
-        ),
-    )
+    last_error = None
+    for model_name in MODEL_FALLBACKS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.2,
+                    max_output_tokens=200,
+                ),
+            )
+            raw_text = response.text.strip()
+            match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+            if not match:
+                raise ValueError(f"Could not parse JSON from {model_name}: {raw_text}")
 
-    raw_text = response.text.strip()
-    # Extract JSON block cleanly even if Gemma wraps it in markdown fences
-    match = re.search(r"\{.*\}", raw_text, re.DOTALL)
-    if not match:
-        raise ValueError(f"Could not parse JSON from Gemma output: {raw_text}")
+            data = json.loads(match.group(0))
+            p_model = max(0.01, min(0.99, float(data["probability"])))
+            return p_model, f"[{model_name}] {data.get('reason', '')}"
+        except Exception as e:
+            last_error = e
+            print(f"  [Model Warning] {model_name} failed ({e}), trying next fallback...")
+            time.sleep(2)
 
-    data = json.loads(match.group(0))
-    p_model = float(data["probability"])
-    p_model = max(0.01, min(0.99, p_model))  # Clamp between 1% and 99%
-    return p_model, data.get("reason", "")
+    raise RuntimeError(f"All fallback models failed. Last error: {last_error}")
 
 
 def calculate_kelly_bet(p_model, p_market, balance):
