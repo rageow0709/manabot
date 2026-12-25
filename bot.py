@@ -1,19 +1,23 @@
+import datetime
 import json
 import os
+import re
 import time
 import requests
-from anthropic import Anthropic
+from ddgs import DDGS
+from google import genai
+from google.genai import types
 
 # --- CONFIGURATION & RISK PARAMETERS ---
-MANIFOLD_API_BASE = "https://api.manifold.markets/v0"
+MANIFOLD_API_BASE = "https://manifold.markets"
 MANIFOLD_API_KEY = os.environ.get("MANIFOLD_API_KEY")
-LLM_API_KEY = os.environ.get("LLM_API_KEY")  # Your Anthropic API key
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-CLAUDE_MODEL = "claude-sonnet-4-5"
-MAX_MARKETS_TO_EVALUATE = 3     # Max LLM calls per GitHub Action run
+GEMMA_MODEL = "gemma-4-31b-it"
+MAX_MARKETS_TO_EVALUATE = 3     # Max markets evaluated per run
 MIN_LIQUIDITY = 150             # Ignore illiquid markets
 MIN_DAYS_TO_CLOSE = 1           # Ignore markets closing immediately
-MAX_DAYS_TO_CLOSE = 21          # Don't lock up Mana for months
+MAX_DAYS_TO_CLOSE = 21          # Avoid locking Mana up for months
 MIN_EDGE = 0.08                 # Require at least an 8% edge over market odds
 KELLY_FRACTION = 0.25           # Quarter-Kelly for conservative bet sizing
 MAX_BET_MANA = 25               # Hard cap per bet (in Mana)
@@ -83,43 +87,82 @@ def fetch_candidate_markets(traded_contract_ids):
     return candidates[:MAX_MARKETS_TO_EVALUATE]
 
 
-def estimate_probability_with_llm(client, market):
-    """Stage 2: Ask Claude for a calibrated probability estimate in JSON."""
-    question = market.get("question", "")
-    description = market.get("textDescription", "")[:1500]  # Trim long descriptions
-    p_market = round(market.get("probability", 0.5), 3)
+def fetch_live_context(question):
+    """Stage 2: Pull recent news and web snippets via ddgs."""
+    clean_query = re.sub(r"[^\w\s\-']", "", question).strip()
+    snippets = []
 
-    prompt = f"""You are a calibrated superforecaster evaluating a prediction market.
-Analyze the question, resolution criteria, and current market probability, then provide your independent probability estimate.
+    try:
+        with DDGS(timeout=10) as ddgs:
+            # 1. Recent news articles (past month)
+            news_results = ddgs.news(clean_query, timelimit="m", max_results=3) or []
+            for item in news_results:
+                date_str = item.get("date", "")[:10]
+                title = item.get("title", "")
+                body = item.get("body", "")[:220]
+                snippets.append(f"[NEWS {date_str}] {title}: {body}")
+
+            # 2. General web search fallback/supplement
+            web_results = ddgs.text(clean_query, max_results=3) or []
+            for item in web_results:
+                title = item.get("title", "")
+                body = item.get("body", "")[:220]
+                snippets.append(f"[WEB] {title}: {body}")
+    except Exception as e:
+        print(f"  [Search Warning] ddgs lookup failed: {e}")
+
+    if not snippets:
+        return "No live search results found; rely on base rates and description."
+
+    # Keep total context compact to stay well within Gemma's 16K TPM limit
+    return "\n".join(snippets[:5])[:1600]
+
+
+def estimate_probability_with_gemma(client, market, live_context):
+    """Stage 3: Ask Gemma 4 31B for a calibrated probability estimate in JSON."""
+    question = market.get("question", "")
+    description = market.get("textDescription", "")[:1200]
+    p_market = round(market.get("probability", 0.5), 3)
+    today_str = datetime.date.today().isoformat()
+
+    prompt = f"""You are a calibrated superforecaster evaluating a prediction market on {today_str}.
+Analyze the question, resolution criteria, live search context, and current market probability, then provide your independent probability estimate.
 
 Question: {question}
 Current Market Probability: {p_market}
-Details / Resolution Criteria:
+
+Resolution Criteria / Details:
 {description}
+
+Live Web & News Context:
+{live_context}
 
 Respond ONLY with valid JSON in this exact format (no markdown, no extra text):
 {{"probability": 0.65, "reason": "One concise sentence explaining your estimate."}}"""
 
-    message = client.messages.create(
-        model=CLAUDE_MODEL,
-        max_tokens=200,
-        temperature=0.2,
-        messages=[{"role": "user", "content": prompt}],
+    response = client.models.generate_content(
+        model=GEMMA_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=200,
+        ),
     )
 
-    raw_text = message.content[0].text.strip()
-    # Strip markdown code fences if the model includes them
-    if raw_text.startswith("```"):
-        raw_text = raw_text.strip("`").removeprefix("json").strip()
+    raw_text = response.text.strip()
+    # Extract JSON block cleanly even if Gemma wraps it in markdown fences
+    match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+    if not match:
+        raise ValueError(f"Could not parse JSON from Gemma output: {raw_text}")
 
-    data = json.loads(raw_text)
+    data = json.loads(match.group(0))
     p_model = float(data["probability"])
     p_model = max(0.01, min(0.99, p_model))  # Clamp between 1% and 99%
     return p_model, data.get("reason", "")
 
 
 def calculate_kelly_bet(p_model, p_market, balance):
-    """Stage 3: Deterministic Quarter-Kelly sizing."""
+    """Stage 4: Deterministic Quarter-Kelly sizing."""
     edge = p_model - p_market
     if abs(edge) < MIN_EDGE:
         return None, 0
@@ -160,10 +203,10 @@ def place_bet(contract_id, outcome, amount):
 
 
 def main():
-    if not MANIFOLD_API_KEY or not LLM_API_KEY:
-        raise ValueError("Missing MANIFOLD_API_KEY or LLM_API_KEY environment variables.")
+    if not MANIFOLD_API_KEY or not GEMINI_API_KEY:
+        raise ValueError("Missing MANIFOLD_API_KEY or GEMINI_API_KEY environment variables.")
 
-    client = Anthropic(api_key=LLM_API_KEY)
+    client = genai.Client(api_key=GEMINI_API_KEY)
     balance, traded_ids = get_bot_profile_and_positions()
     print(f"Current Balance: M${balance:.2f} | Previously traded markets: {len(traded_ids)}")
 
@@ -174,24 +217,29 @@ def main():
     candidates = fetch_candidate_markets(traded_ids)
     print(f"Found {len(candidates)} candidate market(s) passing math filters.")
 
-    for market in candidates:
+    for i, market in enumerate(candidates):
         q = market["question"]
         p_market = market["probability"]
-        print(f"\nEvaluating: {q} (Market: {p_market:.1%})")
+        print(f"\n[{i+1}/{len(candidates)}] Evaluating: {q} (Market: {p_market:.1%})")
 
         try:
-            p_model, reason = estimate_probability_with_llm(client, market)
-            print(f"Claude Estimate: {p_model:.1%} | Reason: {reason}")
+            live_context = fetch_live_context(q)
+            p_model, reason = estimate_probability_with_gemma(client, market, live_context)
+            print(f"  Gemma Estimate: {p_model:.1%} | Reason: {reason}")
 
             outcome, amount = calculate_kelly_bet(p_model, p_market, balance)
             if outcome and amount >= MIN_BET_MANA:
                 result = place_bet(market["id"], outcome, amount)
                 balance -= amount
-                print(f"-> PLACED BET: M${amount} on {outcome} (Bet ID: {result.get('betId')})")
+                print(f"  -> PLACED BET: M${amount} on {outcome} (Bet ID: {result.get('betId')})")
             else:
-                print("-> SKIPPED: Edge below threshold or bet size too small.")
+                print("  -> SKIPPED: Edge below threshold or bet size too small.")
         except Exception as e:
-            print(f"-> ERROR processing market {market['id']}: {e}")
+            print(f"  -> ERROR processing market {market['id']}: {e}")
+
+        # Small pause between markets to respect per-minute rate limits
+        if i < len(candidates) - 1:
+            time.sleep(3)
 
 
 if __name__ == "__main__":
