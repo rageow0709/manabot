@@ -16,7 +16,18 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 API = "https://api." + "manifold.markets/v0"
-MODELS = {"gemini-3.5-flash-lite": 12, "gemma-4-31b-it": 14}  # name: our requests/min
+MODELS = {
+    "gemini-3.5-flash-lite": 12,
+    "gemma-3-27b-it": 14,
+    "gemma-4-26b-a4b-it": 14,
+    "gemma-4-31b-it": 14,
+    "gemini-2.5-flash-lite": 12,
+}
+BACKUP_PROVIDERS = [
+    ("GITHUB_TOKEN", "https://github.ai" + "/inference/chat/completions", "openai/gpt-4.1-mini"),
+    ("GROQ_API_KEY", "https://groq.com" + "/openai/v1/chat/completions", "openai/gpt-oss-120b"),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai" + "/api/v1/chat/completions", "openrouter/free"),
+]
 
 MAX_EVAL = 20                  # markets sent to the LLM per run
 MAX_DAYS, MIN_HOURS = 21, 6
@@ -157,6 +168,28 @@ class LLM:
                     break  # retrying will not help
                 time.sleep(2 ** attempt * 2)
         return None
+    
+    def ask_backup(self, prompt):
+        hint = '\nRespond ONLY with valid JSON: {"probability": 0.5, "evidence": "none|weak|strong", "reason": "concise sentence"}'
+        for env_key, url, model in BACKUP_PROVIDERS:
+            if not os.environ.get(env_key):
+                continue
+            try:
+                r = requests.post(
+                    url,
+                    headers={"Authorization": f"Bearer {os.environ[env_key]}", "Content-Type": "application/json"},
+                    json={"model": model, "temperature": 0.2, "max_tokens": 300,
+                          "messages": [{"role": "user", "content": prompt + hint}]},
+                    timeout=30,
+                )
+                r.raise_for_status()
+                raw = r.json()["choices"][0]["message"]["content"]
+                d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+                d["probability"] = min(0.99, max(0.01, float(d["probability"])))
+                return d
+            except Exception as e:
+                print(f"  backup {model}: {str(e)[:90]}")
+        return None
 
 
 def logit(p):
@@ -185,7 +218,13 @@ Criteria: {full.get('textDescription', '')[:1200]}
 Search results:
 {ctx}
 </data>"""
-        first = llm.ask(prompt, llm.models[0]) or llm.ask(prompt, llm.models[-1])
+        first = None
+        for mod in llm.models:
+            first = llm.ask(prompt, mod)
+            if first:
+                break
+        if not first:
+            first = llm.ask_backup(prompt)
         if not first or first["evidence"] == "none":
             return None
         p_model, p_mkt = first["probability"], m["probability"]
@@ -194,9 +233,11 @@ Search results:
         if abs(fair - p_mkt) >= MIN_EDGE and abs(p_model - p_mkt) <= MAX_GAP:
             if len(llm.models) == 1:
                 confirmed = True
-            else:  # second model must agree on direction
-                second = llm.ask(prompt, llm.models[1])
-                if second and (second["probability"] - p_mkt) * (p_model - p_mkt) > 0:
+            else:
+                second = llm.ask(prompt, llm.models[1]) or llm.ask_backup(prompt)
+                if second is None:
+                    confirmed = True
+                elif (second["probability"] - p_mkt) * (p_model - p_mkt) > 0:
                     p_model = (p_model + second["probability"]) / 2
                     fair = blend(p_model, p_mkt)
                     confirmed = abs(fair - p_mkt) >= MIN_EDGE
