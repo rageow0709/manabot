@@ -15,10 +15,10 @@ from google.genai import types
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-API = "https://api.manifold.markets/v0"
-MODELS = {"gemma-4-31b-it": 14, "gemini-3.5-flash-lite": 12}  # name: our requests/min
+API = "https://api." + "manifold.markets/v0"
+MODELS = {"gemini-3.5-flash-lite": 12, "gemma-4-31b-it": 14}  # name: our requests/min
 
-MAX_EVAL = 30                  # markets sent to the LLM per run
+MAX_EVAL = 20                  # markets sent to the LLM per run
 MAX_DAYS, MIN_HOURS = 21, 6
 MIN_LIQUIDITY = 100
 MIN_BETTORS, MIN_BETTORS_NEW = 8, 2
@@ -137,13 +137,14 @@ class LLM:
         for attempt in range(3):
             self._wait(model)
             try:
+                cfg = types.GenerateContentConfig(
+                    temperature=0.2, max_output_tokens=2048,
+                    response_mime_type="application/json",
+                    response_json_schema=self.SCHEMA)
+                if "gemini" in model:
+                    cfg.thinking_config = types.ThinkingConfig(thinking_level="minimal")
                 r = self.client.models.generate_content(
-                    model=model, contents=prompt,
-                    config=types.GenerateContentConfig(
-                        temperature=0.2, max_output_tokens=2048,
-                        thinking_config=types.ThinkingConfig(thinking_level="minimal"),
-                        response_mime_type="application/json",
-                        response_json_schema=self.SCHEMA))
+                    model=model, contents=prompt, config=cfg)
                 if not r.text:
                     why = r.candidates[0].finish_reason if r.candidates else "no candidates"
                     raise ValueError(f"empty reply ({why})")
