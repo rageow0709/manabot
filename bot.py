@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 
 # --- CONFIGURATION & RISK PARAMETERS ---
-MANIFOLD_API_BASE = "https://manifold.markets"
+MANIFOLD_API_BASE = "https://api." + "manifold.markets/v0"
 MANIFOLD_API_KEY = os.environ.get("MANIFOLD_API_KEY")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
