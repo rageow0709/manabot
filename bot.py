@@ -49,10 +49,14 @@ def get_bot_profile_and_positions():
 
 
 def fetch_candidate_markets(traded_contract_ids):
-    """Stage 1: Filter markets using fast rule-based math."""
     resp = requests.get(
-        f"{MANIFOLD_API_BASE}/markets",
-        params={"limit": 100, "sort": "liquidity"},
+        f"{MANIFOLD_API_BASE}/search-markets",
+        params={
+            "limit": 100,
+            "sort": "liquidity",
+            "filter": "open",
+            "contractType": "BINARY",
+        },
         timeout=15,
     )
     resp.raise_for_status()
