@@ -30,10 +30,11 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python bot.py --live          # add --live only after the paper test
-      - name: Save state
-        if: always()
+      - name: Save state and logs
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in state.json predictions.jsonl cache.json calib.json; do [ -f $f ] && git add $f; done
-          git diff --staged --quiet || (git commit -m "Update bot state" && git pull --rebase && git push)
+          git config user.email "github-actions[bot]@https://github.com"
+          touch state.json predictions.jsonl cache.json calib.json
+          git add state.json predictions.jsonl cache.json calib.json
+          git diff --staged --quiet || git commit -m "Update bot state and cache"
+          git push
