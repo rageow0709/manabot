@@ -527,9 +527,17 @@ def manage_positions(state, user_id, weight):
             bets = api("GET", "/bets", params={"userId": user_id, "contractId": cid, "limit": 1000})
             held = sum(b.get("shares", 0) for b in bets if b.get("outcome") == pos["outcome"])
             if held < 0.5:  # never filled, or already sold
-                if time.time() - pos.get("t", 0) > ORDER_TTL_MS / 1000:
-                    del state[cid]
+                del state[cid]
                 continue
+            if "stake" not in pos:
+                pos["stake"] = sum(b.get("amount", 0) for b in bets
+                                   if b.get("outcome") == pos["outcome"])
+            if "entry" not in pos:
+                priced = [b for b in bets if b.get("outcome") == pos["outcome"]
+                          and b.get("probBefore") is not None]
+                weight_sum = sum(b.get("amount", 0) for b in priced)
+                pos["entry"] = (sum(b.get("amount", 0) * b["probBefore"] for b in priced)
+                                / weight_sum if weight_sum else m["probability"])
             prob, yes = m["probability"], pos["outcome"] == "YES"
             fair = pos.get("fair")
             why = None
@@ -623,7 +631,7 @@ def main():
     balance, skip = me["balance"], traded_ids(me["id"])
 
     # Exposure cap across all runs, not just this one.
-    open_mana = sum(x.get("stake", CAPS["external"]) for x in state.values())
+    open_mana = sum(x.get("stake", 0) for x in state.values())
     budget = max(0, min(balance * MAX_RUN_FRACTION, MAX_OPEN * (balance + open_mana) - open_mana))
     print(f"M${balance:.0f} | open M${open_mana:.0f} | budget M${budget:.0f} | {'LIVE' if live else 'PAPER'}")
 
