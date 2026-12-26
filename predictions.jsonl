@@ -1,0 +1,2 @@
+{"id": "pg9P0tNL8P", "t": 1798306297.3472583, "strategy": "llm", "p_market": 0.1695817131081404, "fair": 0.11290672544982763, "raw": 0.04052089301268379, "votes": {"gemini-decision-2": 0.05466256376175478, "gemini-3.5-flash-lite": 0.02, "groq:openai/gpt-oss-120b": 0.06}}
+{"id": "L9hI9U0cEc", "t": 1798306297.3472993, "strategy": "llm", "p_market": 0.19273210735554075, "fair": 0.12302241017597489, "raw": 0.03898213911828358, "votes": {"gemini-decision-2": 0.11153969392027166, "gemini-3.1-flash-lite": 0.05, "groq:qwen/qwen3.8-27b": 0.01}}
