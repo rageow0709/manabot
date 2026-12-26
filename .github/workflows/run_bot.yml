@@ -1,47 +1,92 @@
 name: Run Manifold Bot
 
+# One cycle every 15 minutes, in one job, so the two programs take turns and never trade at once:
+#   1. bot.py   the AI scan (it stops looking for new signals after SCAN_MINUTES, set in bot.py)
+#   2. fast.py  math only, every 5 seconds, for whatever is left of the cycle
+#
+# Cost: a runner is busy about 14 of every 15 minutes, ~1,350 runner-minutes a day. Standard
+# runners are free on a PUBLIC repo. On a private repo delete the two fast-loop steps and run
+# "python fast.py --live --minutes 600" on your own machine instead.
 on:
   schedule:
-    - cron: '7,37 * * * *'
-  workflow_dispatch:
+    - cron: '3,18,33,48 * * * *'   # GitHub starts these late when it is busy, worst at the top of the hour
+  workflow_dispatch:               # the "Run workflow" button, and what an outside cron service calls
 
 permissions:
   contents: write
-  models: read
+
+# One cycle at a time: a cycle triggered while another is still running waits for it to finish.
+concurrency:
+  group: manifold-bot
+  cancel-in-progress: false
+
+env:
+  CYCLE_SECONDS: 810   # a cycle ends 13.5 min after it starts: keep it a minute or two under the interval above
 
 jobs:
   trade:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MANIFOLD_API_KEY: ${{ secrets.MANIFOLD_API_KEY }}
     steps:
+      - name: Start the clock
+        run: echo "STOP_AT=$(( $(date +%s) + CYCLE_SECONDS ))" >> "$GITHUB_ENV"
+
       - name: Check out code
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.14'
+          cache: pip
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Calibrate (runs weekly)
-        env:
-          MANIFOLD_API_KEY: ${{ secrets.MANIFOLD_API_KEY }}
-        run: timeout 420 python bot.py --calibrate || echo "calibration skipped"
+      - name: Daily upkeep (calibrate endgame, score and tune)
+        run: timeout 420 python bot.py --maintain || echo "upkeep skipped"
 
       - name: Run bot script
         env:
-          MANIFOLD_API_KEY: ${{ secrets.MANIFOLD_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Optional: any of these that exist are used, missing ones are skipped.
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python bot.py --live
 
+      # Saved before the fast loop starts, so a cycle that is cut short cannot lose the bot's records.
       - name: Save state and logs
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
-          touch state.json predictions.jsonl cache.json calib.json
-          git add state.json predictions.jsonl cache.json calib.json
-          git diff --staged --quiet || (git commit -m "Update bot state and cache" && git pull --rebase && git push)
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          touch state.json predictions.jsonl cache.json calib.json tune.json watch.json
+          git add state.json predictions.jsonl cache.json calib.json tune.json watch.json
+          git diff --staged --quiet && exit 0
+          git commit -m "Update bot state and cache"
+          for attempt in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 5
+          done
+          exit 1
+
+      # Runs even if the bot step failed: it only needs watch.json and Manifold.
+      - name: Fast loop for the rest of the cycle (math only, no AI keys)
+        if: ${{ !cancelled() }}
+        run: python fast.py --live --until "$STOP_AT" --every 5
+
+      - name: Save the fast loop's trade log
+        if: always()
+        run: |
+          touch fast_log.jsonl
+          git add fast_log.jsonl
+          git diff --staged --quiet && exit 0
+          git commit -m "Update fast loop log"
+          for attempt in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 5
+          done
+          exit 1
